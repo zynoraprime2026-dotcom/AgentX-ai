@@ -1350,7 +1350,7 @@ async function runTool(name, args, ctx) {
         return 'Daily slots (UTC):\n'
           + '  morning 06:00  ->  ' + map.morning.page + (map.morning.igAccount ? ' / @' + map.morning.igAccount : ' (Facebook only)') + '\n'
           + '  evening 19:30  ->  ' + map.evening.page + (map.evening.igAccount ? ' / @' + map.evening.igAccount : ' (Facebook only)') + '\n'
-          + '  promo (rides the evening run)  ->  ' + map.promo.page;
+          + '  promo (rides the evening run)  ->  ' + (map.promo.page || 'off');
       }
       case 'schedule_stage': {
         if (!(ctx && ctx.canManage)) return 'Not available here.';
@@ -3566,23 +3566,13 @@ const DAILY_DEFAULTS = {
 // The third slot has no cron of its own: Vercel gives a project a handful of runs a day and
 // both posting runs are spent. It is chained after the evening run instead, reusing that
 // run's verse and picture, so it costs no image generation and no extra scheduling.
-const PROMO_LINE = 'Zynora Prime · a daily reflection';
+const { PROMO_LINE, mergeSchedule } = require('./lib/schedule');
 async function dailySchedule() {
-  const map = { morning: { ...DAILY_DEFAULTS }, evening: { ...DAILY_DEFAULTS }, promo: { page: 'Zynora Prime', igAccount: '', line: PROMO_LINE } };
   const raw = await db.getSocial('daily_schedule').catch(() => '');
-  if (!raw) return map;
+  if (!raw) return mergeSchedule(null, DAILY_DEFAULTS);
   let saved = null;
-  try { saved = JSON.parse(String(raw)); } catch (e) { return map; }
-  for (const slot of ['morning', 'evening', 'promo']) {
-    const e = saved && saved[slot];
-    if (e && typeof e === 'object') {
-      if (e.page) map[slot].page = String(e.page).slice(0, 120);
-      if (e.ig) map[slot].igAccount = String(e.ig).slice(0, 120);
-      if (e.ig === null || e.ig === '') map[slot].igAccount = '';
-      if (slot === 'promo' && typeof e.line === 'string') map.promo.line = String(e.line).slice(0, 160);
-    }
-  }
-  return map;
+  try { saved = JSON.parse(String(raw)); } catch (e) { return mergeSchedule(null, DAILY_DEFAULTS); }
+  return mergeSchedule(saved, DAILY_DEFAULTS);
 }
 
 // Accepts a slot name or a date. Passing "morning" into new Date() gives an Invalid
@@ -4481,10 +4471,25 @@ api.post('/admin/daily-schedule', async (req, res) => {
         map[slot] = { page: page.name || String(e.page), ig: e.ig === undefined ? undefined : (e.ig || '') };
       }
     }
-    if (!Object.keys(map).length) return res.status(400).json({ error: 'send {"morning":{"page":"..."},"evening":{...}}' });
+    // The third post rides the evening run, so it is edited on its own: {"promo":{"enabled":false}}
+    // stops it, {"promo":{"page":"Zynora Prime"}} puts it back, {"promo":{"line":"..."}} rewrites the
+    // caption line. Without this the only way to silence it was a code change.
+    if (body.promo && typeof body.promo === 'object') {
+      const p = body.promo;
+      if (p.enabled === false || p.page === '') map.promo = { page: '', ig: '', line: undefined };
+      else if (p.page) {
+        const page = await social.resolvePage(String(p.page)).catch(() => null);
+        if (!page) return res.status(400).json({ error: 'unknown or unreachable Page: ' + String(p.page).slice(0, 80) });
+        map.promo = { page: page.name || String(p.page), ig: p.ig === undefined ? undefined : (p.ig || ''), line: typeof p.line === 'string' ? p.line.slice(0, 160) : undefined };
+      } else if (typeof p.line === 'string') {
+        map.promo = { page: (await dailySchedule()).promo.page, line: p.line.slice(0, 160) };
+      }
+    }
+    if (!Object.keys(map).length) return res.status(400).json({ error: 'send {"morning":{"page":"..."},"evening":{...}} or {"promo":{"enabled":false}}' });
     const current = JSON.parse((await db.getSocial('daily_schedule').catch(() => '')) || '{}');
     const next = { ...current, ...map };
-    for (const slot of Object.keys(map)) if (map[slot].ig === undefined) delete next[slot].ig;
+    for (const slot of Object.keys(map)) if (map[slot] && map[slot].ig === undefined) delete next[slot].ig;
+    if (map.promo && map.promo.line === undefined) delete next.promo.line;
     await db.putSocial('daily_schedule', JSON.stringify(next));
     return res.json({ ok: true, schedule: await dailySchedule() });
   } catch (e) { return res.status(500).json({ error: String((e && e.message) || e).slice(0, 300) }); }
