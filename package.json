@@ -1,6 +1,6 @@
 {
   "name": "agentx",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "AgentX — multi-platform AI agent dashboard (WhatsApp, Telegram) powered by Groq LLaMA models",
   "main": "server.js",
   "scripts": {
@@ -8,7 +8,9 @@
     "test": "node tools/run-tests.js",
     "test:one": "node tools/run-tests.js",
     "check": "node tools/check-syntax.js",
-    "verify": "npm run check && npm test"
+    "verify": "npm run check && npm test",
+    "migrate": "node tools/migrate.js",
+    "migrate:status": "node tools/migrate.js --status"
   },
   "engines": {
     "node": "22.x"

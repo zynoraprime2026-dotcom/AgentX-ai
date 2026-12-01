@@ -7,7 +7,8 @@ The parts that must hold for the rest to be trustworthy, and how to prove each o
 | Layer | Lives in | What it guarantees |
 | --- | --- | --- |
 | Entry | `server.js`, `api/index.js` | One Express app, also exported as a Vercel function. No framework magic. |
-| Data | `db.js` | Postgres pool (max 3, 15s statement timeout) plus a JSON fallback for local runs. Schema self-heals with `CREATE TABLE IF NOT EXISTS` and `ALTER ... ADD COLUMN IF NOT EXISTS`, so a cold start on a fresh database is safe. |
+| Data | `db.js` | Postgres pool (max 3, 15s statement timeout) plus a JSON fallback for local runs. |
+| Schema | `migrations/`, `lib/migrate.js` | Numbered `.sql` files applied once and recorded in `agx_migrations` with a checksum. Each file runs in its own transaction; a failure stops the run and leaves the database untouched; an edited file is reported as drift, never re-run. `db.js` still creates the tables as a safety net for a brand-new database, but the migrations table is the record of what changed and when. |
 | Scheduling | `lib/schedule.js`, `/api/cron/*` | Two runs a day on Hobby (06:00 and 19:30 UTC) plus a third post that rides the evening run. A slot can be switched off through data, never by editing code. |
 | Content | `lib/daily.js`, `lib/tech-daily.js`, `data/daily_ayat.json` | Verified text at send time. Nothing user-facing is composed by a model at publish time, so a provider outage cannot invent a quotation. |
 | Channels | `lib/social.js`, `lib/instagram.js`, `/webhook/whatsapp`, `/webhook/telegram` | Publishing and replies. Every outbound send has one path, so a fix lands everywhere. |
@@ -30,6 +31,10 @@ until the file is added from the web editor or the token gains the scope.
 Live checks, all requiring the admin key:
 
 ```
+npm run migrate           # apply pending migrations (needs DATABASE_URL)
+npm run migrate:status    # report pending and drifted files, non-zero exit if any
+
+GET /api/admin/migrations    # schema state: applied, pending, drift, timings
 GET /api/status              # which channels and keys are wired
 GET /api/admin/daily-schedule # where each slot posts, and whether the third post is off
 GET /api/admin/daily-last     # what actually went out today, with links
@@ -43,6 +48,8 @@ GET /api/admin/tech-post      # preview the next business-Page post
 3. Reads are GET. A POST to a Graph edge means "create", which is how the first duplicate guard failed.
 4. Errors reach the owner. A swallowed failure is a bug, not a tidy log.
 5. Tests are plain Node, no framework, no network: they stub `fetch` and assert behaviour, so they run in seconds and in CI.
+6. Schema changes are migrations, never edits to a live table by hand. Adding a column means a new numbered file, so the change is reviewable and reversible by reading it.
+7. A migration failure is loud but not fatal: the app keeps serving on the older schema and `/api/admin/migrations` says exactly which file stopped and why.
 
 ## Deploying
 

@@ -88,6 +88,18 @@ async function initPg(ssl) {
       PRIMARY KEY (channel, chat_id)
     );
   `);
+  // The block above is a safety net for a brand-new database; migrations/ is the record of
+  // what the schema actually is. Both are idempotent, so order does not matter, but only the
+  // migrations table can answer "what changed, and when". A failure here is reported loudly
+  // and never takes the app down: serving on an older schema beats not serving at all.
+  try {
+    const result = await require('./lib/migrate').run(pool, { log: (m) => console.log('[db] ' + m) });
+    module.exports.lastMigration = result;
+    if (result.failed) console.error('[db] migration failed:', result.failed.id, result.failed.error);
+    for (const d of result.drift) console.error('[db] migration drift:', d.id, 'was', d.recorded, 'now', d.now);
+  } catch (e) {
+    console.error('[db] migration runner unavailable:', String(e.message || e).slice(0, 160));
+  }
 }
 
 // ---------- JSON fallback helpers ----------

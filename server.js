@@ -4504,6 +4504,22 @@ api.get('/admin/tech-post', async (req, res) => {
   } catch (e) { res.status(500).json({ error: String((e && e.message) || e).slice(0, 220) }); }
 });
 
+// What the database schema is, as opposed to what the code expects it to be.
+api.get('/admin/migrations', async (req, res) => {
+  if (!isFounderOrKey(req)) return res.status(403).json({ error: 'founder or admin key required' });
+  try {
+    const migrate = require('./lib/migrate');
+    const pool = require('./db').poolRef;
+    if (!pool) {
+      const files = migrate.readAll().map((f) => ({ id: f.id, checksum: f.checksum }));
+      return res.json({ ok: true, mode: 'json', files, note: 'Postgres is not connected, so nothing has been applied' });
+    }
+    const st = await migrate.status(pool);
+    const rows = await pool.query('SELECT id, checksum, applied_at, ms FROM ' + migrate.TABLE + ' ORDER BY id').catch(() => ({ rows: [] }));
+    res.json({ ok: true, mode: 'postgres', ...st, history: rows.rows || [] });
+  } catch (e) { res.status(500).json({ error: String((e && e.message) || e).slice(0, 220) }); }
+});
+
 api.get('/admin/daily-schedule', async (req, res) => {
   if (!isFounderOrKey(req)) return res.status(403).json({ error: 'founder or admin key required' });
   res.json({ ok: true, defaults: DAILY_DEFAULTS, schedule: await dailySchedule(), currentSlot: slotForNow() });
