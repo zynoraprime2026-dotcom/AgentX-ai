@@ -1350,7 +1350,7 @@ async function runTool(name, args, ctx) {
         return 'Daily slots (UTC):\n'
           + '  morning 06:00  ->  ' + map.morning.page + (map.morning.igAccount ? ' / @' + map.morning.igAccount : ' (Facebook only)') + '\n'
           + '  evening 19:30  ->  ' + map.evening.page + (map.evening.igAccount ? ' / @' + map.evening.igAccount : ' (Facebook only)') + '\n'
-          + '  promo (rides the evening run)  ->  ' + (map.promo.page || 'off');
+          + '  promo (rides the evening run)  ->  ' + (map.promo.page ? map.promo.page + (map.promo.kind === 'tech' ? ' (technology post)' : ' (evening verse)') : 'off');
       }
       case 'schedule_stage': {
         if (!(ctx && ctx.canManage)) return 'Not available here.';
@@ -3627,6 +3627,41 @@ api.get('/cron/ig-refresh', async (req, res) => {
 // The third post: the evening run's verse and picture, published to another Page. It keeps
 // its own claim (daily_last_promo) so the audit and the guards treat it as a real slot, and
 // it never moves the shared cursor, because the evening run already did that.
+// The third post for a business Page: original technology and AI content, one a day, from the
+// curated rotation in lib/tech-daily.js. It keeps its own claim (tech_last) and cursor
+// (tech_cursor) so it can never repeat the same topic twice running, and never touches the
+// verse cursor the dawah runs depend on.
+async function runTechPost(opts = {}) {
+  const map = await dailySchedule();
+  const target = map.promo || {};
+  if (!target.page) return { skipped: 'no promo page configured in the schedule' };
+  const today = new Date().toISOString().slice(0, 10);
+  let last = null;
+  try { last = JSON.parse((await db.getSocial('tech_last').catch(() => '')) || 'null'); } catch (e) { last = null; }
+  if (!opts.force && last && last.date === today) return { skipped: 'already posted today', at: last.at, ref: last.key };
+  const tech = require('./lib/tech-daily');
+  const social = require('./lib/social');
+  social.setToken(await getPageToken());
+  const prevCursor = parseInt((await db.getSocial('tech_cursor').catch(() => '')) || '-1', 10);
+  const index = Number.isFinite(prevCursor) ? tech.nextIndex(prevCursor) : 0;
+  try {
+    const out = await tech.post({
+      social,
+      studio: async (p, body) => JSON.parse(await studioCall(p, body)),
+      page: target.page,
+      index,
+      imageUrl: opts.imageUrl
+    });
+    const record = {
+      date: today, key: out.key, title: out.title, index: out.index,
+      page: target.page, imageUrl: out.imageUrl, facebook: out.facebook, at: new Date().toISOString()
+    };
+    await db.putSocial('tech_last', JSON.stringify(record));
+    await db.putSocial('tech_cursor', String(out.index));
+    return { ok: true, ...record };
+  } catch (e) { return { error: String((e && e.message) || e).slice(0, 220) }; }
+}
+
 async function runPromoPost(opts) {
   const map = await dailySchedule();
   const target = map.promo || {};
@@ -3684,7 +3719,12 @@ api.get('/cron/daily-post', async (req, res) => {
     }
     // Evening is the last real run of the day, so it carries the third Page with it.
     if (!out.dry && String(out.slot || '') === 'evening' && out.ok && out.imageUrl && Number.isInteger(out.index) && String(req.query.nopromo || '') !== '1') {
-      out.promo = await runPromoPost({ index: out.index, imageUrl: out.imageUrl });
+      // The third post is whatever the schedule says it is: a technology post for a business
+      // Page, or the evening verse reused on another dawah Page.
+      const third = (await dailySchedule()).promo || {};
+      out.promo = third.kind === 'tech'
+        ? await runTechPost({})
+        : await runPromoPost({ index: out.index, imageUrl: out.imageUrl });
       if (out.promo && (out.promo.error || (out.promo.facebook && out.promo.facebook.error))) {
         const promoPage = ((await dailySchedule()).promo || {}).page || 'the third Page';
         await alertOwner('Third post to ' + promoPage + '\n' + (out.promo.error || (out.promo.facebook && out.promo.facebook.error)));
@@ -4450,6 +4490,20 @@ api.get('/admin/daily-last', async (req, res) => {
   res.json({ ok: true, date: new Date().toISOString().slice(0, 10), slots: out, cursor });
 });
 
+// Preview or force the technology post on its own, without waiting for the evening run.
+api.get('/admin/tech-post', async (req, res) => {
+  if (!isFounderOrKey(req)) return res.status(403).json({ error: 'founder or admin key required' });
+  try {
+    const tech = require('./lib/tech-daily');
+    const prevCursor = parseInt((await db.getSocial('tech_cursor').catch(() => '')) || '-1', 10);
+    const index = Number.isFinite(prevCursor) ? tech.nextIndex(prevCursor) : 0;
+    const built = tech.build(index);
+    if (String(req.query.dry || '1') !== '0') return res.json({ ok: true, dry: true, ...built });
+    const out = await runTechPost({ force: String(req.query.force || '') === '1' });
+    res.json({ ok: true, ...out });
+  } catch (e) { res.status(500).json({ error: String((e && e.message) || e).slice(0, 220) }); }
+});
+
 api.get('/admin/daily-schedule', async (req, res) => {
   if (!isFounderOrKey(req)) return res.status(403).json({ error: 'founder or admin key required' });
   res.json({ ok: true, defaults: DAILY_DEFAULTS, schedule: await dailySchedule(), currentSlot: slotForNow() });
@@ -4480,7 +4534,8 @@ api.post('/admin/daily-schedule', async (req, res) => {
       else if (p.page) {
         const page = await social.resolvePage(String(p.page)).catch(() => null);
         if (!page) return res.status(400).json({ error: 'unknown or unreachable Page: ' + String(p.page).slice(0, 80) });
-        map.promo = { page: page.name || String(p.page), ig: p.ig === undefined ? undefined : (p.ig || ''), line: typeof p.line === 'string' ? p.line.slice(0, 160) : undefined };
+        if (p.kind && p.kind !== 'tech' && p.kind !== 'reflection') return res.status(400).json({ error: 'promo kind must be tech or reflection' });
+        map.promo = { page: page.name || String(p.page), ig: p.ig === undefined ? undefined : (p.ig || ''), line: typeof p.line === 'string' ? p.line.slice(0, 160) : undefined, kind: p.kind };
       } else if (typeof p.line === 'string') {
         map.promo = { page: (await dailySchedule()).promo.page, line: p.line.slice(0, 160) };
       }
