@@ -1,0 +1,36 @@
+# Copy this file to .github/workflows/ci.yml to turn CI on.
+# It sits here because the GitHub token Prime pushes with is an OAuth app token without the
+# `workflow` scope, and GitHub refuses any commit that creates a file under .github/workflows.
+# Either add the file through the GitHub web editor, or grant the token `workflow` scope and
+# move it in one commit.
+#
+# The suite existed before this file did, run by hand. Now every push to main and every pull
+# request proves it still passes, so a regression cannot reach production quietly.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install
+        run: npm ci --omit=dev
+
+      - name: Syntax gate
+        run: npm run check
+
+      - name: Test suite
+        run: npm test
