@@ -55,5 +55,6 @@
       "destination": "/index.html",
       "permanent": false
     }
-  ]
+  ],
+  "buildCommand": "npm run verify"
 }
